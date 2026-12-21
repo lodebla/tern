@@ -267,7 +267,10 @@ pub(in crate::view::git) fn mount_view(
 	match view {
 		View::Opening => {
 			reconcile_slots(&mut app.ui, acts, &[]);
-			card(app, sheet, &tr!("git.changes_mod.reading_the_repository"), &fmt::root(root));
+			let path = fmt::root(root);
+			#[cfg(windows)]
+			let path = stencil_os::path::legacy_windows(&path).unwrap_or(path);
+			card(app, sheet, &tr!("git.changes_mod.reading_the_repository"), &path);
 		},
 		View::Failed(error) => {
 			reconcile_slots(&mut app.ui, acts, &[]);

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Git
+
+- Branches and tags no longer reports an empty repository or shows a placeholder branch while the first read is in progress
+
 ## 1.0.1
 
 ### Breaking Changes

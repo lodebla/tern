@@ -35,7 +35,7 @@ use std::{cmp::Ordering, ffi::OsString, path::PathBuf, rc::Rc};
 use stencil_git::{
 	model::{Branch, Head, Oid, OperationKind, SubmoduleState, WorktreeKind, short},
 	ops::Op,
-	repos::Place,
+	repos::{Opening, Place},
 };
 use stencil_hash::{HashMap, HashSet};
 use stencil_i18n::tr;
@@ -1207,6 +1207,7 @@ fn chrome(app: &Tern) -> Chrome {
 		.root
 		.as_ref()
 		.and_then(|root| app.session.repos.get(root))
+		.filter(|repo| repo.has_snapshot())
 	else {
 		return Chrome { commits: (0, false), card: None, op: None, present: [false; 6] };
 	};
@@ -1275,11 +1276,13 @@ pub fn sync(app: &mut Tern) {
 		app.git.refs.root = None;
 		return;
 	}
-	// Empty while the repository is found, and after a failed open (the
-	// Files pane hides the tab outside a checkout).
-	app.git.refs.root = super::focused_root(app).and_then(|dir| app.session.repos.open(&dir).root());
-	let repo = app.git.refs.root.is_some();
+	let opening = super::focused_root(app).map(|dir| app.session.repos.open(&dir));
+	let finding = matches!(opening, Some(Opening::Finding));
+	app.git.refs.root = opening.and_then(Opening::root);
 	let chrome = chrome(app);
+	// A cached snapshot can show its rows, but its lists may be truncated.
+	// Only a complete read can tell us that a kind or a match is absent.
+	let ready = chrome.card.as_ref().is_some_and(|card| !card.loading);
 	let filtering = !app.git.refs.query.trim().is_empty();
 	let mut hits = 0;
 	let (list, foot) = digest(app, host);
@@ -1296,12 +1299,14 @@ pub fn sync(app: &mut Tern) {
 		let fold = folded(app, kind);
 		group.set_collapsed(&mut app.ui, fold);
 	}
-	let line = if repo && !filtering {
+	let line = if finding || (app.git.refs.root.is_some() && chrome.card.is_none()) {
+		tr!("git.changes_mod.reading_the_repository").into_owned()
+	} else if ready && !filtering {
 		fold_line(chrome.present)
 	} else {
 		String::new()
 	};
-	let miss = repo && filtering && hits == 0;
+	let miss = ready && filtering && hits == 0;
 	let query = &app.git.refs.query;
 	ui!(retain &mut app.ui, list =>
 		<div style="display:contents">
