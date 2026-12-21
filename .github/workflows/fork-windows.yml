@@ -17,13 +17,18 @@ jobs:
          TARGET: windows-x86_64
          VERSION: 1.0.1
          # Keep the test build within a hosted runner's memory budget.
-         CARGO_BUILD_JOBS: '3'
+         CARGO_BUILD_JOBS: '2'
          CARGO_PROFILE_CI_LTO: 'off'
          CARGO_PROFILE_CI_OPT_LEVEL: '1'
       steps:
-         - name: Free disk space
+         - name: Free disk space and provision swap
            run: |
               sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+              sudo fallocate -l 16G /tern.swap
+              sudo chmod 600 /tern.swap
+              sudo mkswap /tern.swap
+              sudo swapon /tern.swap
+              free -h
               df -h /
 
          - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -39,10 +44,23 @@ jobs:
          - name: Install Rust
            run: rustup toolchain install
 
+         # The upstream profile uses eight frontend threads for the app and
+         # full optimization for dependencies, even on smaller hosted runners.
+         - name: Limit compiler memory use
+           run: |
+              cat >> .cargo/config.toml <<'EOF'
+
+              [profile.ci.package.tern]
+              rustflags = ["-Zlocation-detail=none", "--cfg=stencil_shipping", "-Zthreads=1"]
+
+              [profile.ci.package."*"]
+              opt-level = 1
+              EOF
+
          # A development build without a release commit won't auto-update.
          - name: Build and package
            run: |
-              env -u GITHUB_SHA -u TERN_BUILD_COMMIT tools/build/package-tern.sh "$TARGET" "$VERSION" dist
+              env -u GITHUB_SHA -u TERN_BUILD_COMMIT /usr/bin/time -v tools/build/package-tern.sh "$TARGET" "$VERSION" dist
               test -s "dist/Tern-$VERSION-$TARGET.zip"
 
          - name: Build the installer
