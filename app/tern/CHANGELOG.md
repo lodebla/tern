@@ -15,9 +15,14 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+#### Git
+
+- Branches and tags no longer reports an empty repository or shows a placeholder branch while the first read is in progress
+
 #### Windows
 
 - The Files pane shows Changes and Branches and tags for repositories opened from WSL without a “dubious ownership” error
+- Typing `claude` or another supported agent in a WSL shell opens a native chat when Tern is installed in that distribution and ACP chats are enabled
 
 ## 1.0.1
 
