@@ -129,17 +129,22 @@ pub fn run_sync_bytes(
 ) -> Result<CliBytes> {
 	let _span = tracing::debug_span!("git", cmd = subcommand(args)).entered();
 	let started = std::time::Instant::now();
-	let mut cmd = Command::new(super::program::program().map_err(Error::NoGit)?);
+	let mut cmd = if let Some(at) = super::wsl::locate(cwd) {
+		at.command()
+	} else {
+		let mut cmd = Command::new(super::program::program().map_err(Error::NoGit)?);
+		cmd.current_dir(cwd);
+		super::program::with_login_path(&mut cmd);
+		cmd
+	};
 	let add_prefix = !args.iter().any(|arg| arg == "--no-optional-locks");
 	if add_prefix {
 		cmd.arg("--no-optional-locks");
 	}
-	cmd.args(args)
-		.current_dir(cwd)
-		.stdin(Stdio::null())
-		.stderr(Stdio::null());
+	cmd.args(args);
 	apply_env(&mut cmd);
-	super::program::with_login_path(&mut cmd);
+	super::wsl::share_env(&mut cmd);
+	cmd.stdin(Stdio::null()).stderr(Stdio::null());
 	stencil_os::console::windowless(&mut cmd);
 	let Some(out) = stencil_os::block_on(capture(cmd, cwd, timeout, limit))? else {
 		tracing::warn!(cmd = subcommand(args), ?timeout, "git timed out");

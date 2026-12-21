@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- The Files pane shows Changes and Branches and tags for repositories opened from WSL without a “dubious ownership” error
+
 ## 1.0.1
 
 ### Breaking Changes

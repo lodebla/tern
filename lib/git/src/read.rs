@@ -530,10 +530,10 @@ impl Dirs {
 	fn read(repo: &Repo) -> Result<Self, GitError> {
 		let out = repo.git(&["rev-parse", "--absolute-git-dir", "--git-common-dir"])?;
 		let mut lines = out.lines();
-		let git = PathBuf::from(lines.next().unwrap_or_default());
+		let git = repo.host_path(lines.next().unwrap_or_default());
 		let common = lines
 			.next()
-			.map_or_else(|| git.clone(), |c| repo.root.join(c));
+			.map_or_else(|| git.clone(), |c| repo.root.join(repo.host_path(c)));
 		Ok(Self { git, common })
 	}
 }
@@ -870,7 +870,7 @@ fn worktrees(repo: &Repo, listing: &str) -> (Vec<Worktree>, Vec<usize>) {
 		return (Vec::new(), Vec::new());
 	}
 	let here = canonical(&repo.root);
-	let linked: Vec<WorktreeEntry> = parse_worktrees(listing)
+	let linked: Vec<WorktreeEntry> = parse_worktrees(repo, listing)
 		.into_iter()
 		.filter(|w| canonical(&w.worktree.path) != here && !w.bare)
 		.collect();
@@ -886,7 +886,7 @@ fn worktrees(repo: &Repo, listing: &str) -> (Vec<Worktree>, Vec<usize>) {
 /// (git refuses to delete them).
 pub(crate) fn checked_out(repo: &Repo) -> Result<Vec<String>, GitError> {
 	let out = repo.git(&["worktree", "list", "--porcelain"])?;
-	Ok(parse_worktrees(&out)
+	Ok(parse_worktrees(repo, &out)
 		.into_iter()
 		.filter_map(|w| w.worktree.branch)
 		.collect())
@@ -900,10 +900,9 @@ fn canonical(path: &Path) -> PathBuf {
 /// Changed paths in the worktree at `path` (0 when git cannot read it).
 pub(crate) fn changes_in(repo: &Repo, path: &Path) -> usize {
 	let args = ["status", "--porcelain"];
-	let Ok(mut command) = crate::base_command(&repo.config) else {
+	let Ok(command) = crate::run::command_in(&repo.config, path, &args) else {
 		return 0;
 	};
-	command.arg("-C").arg(path).args(args);
 	crate::run(command, &repo.config.program, &args, None).map_or_default(|out| {
 		out.split(|&b| b == b'\n')
 			.filter(|line| !line.is_empty())
@@ -922,7 +921,7 @@ struct WorktreeEntry {
 }
 
 /// Parses `git worktree list --porcelain`.
-fn parse_worktrees(out: &str) -> Vec<WorktreeEntry> {
+fn parse_worktrees(repo: &Repo, out: &str) -> Vec<WorktreeEntry> {
 	let mut entries = Vec::new();
 	for block in out.split("\n\n") {
 		let mut entry = WorktreeEntry {
@@ -941,7 +940,7 @@ fn parse_worktrees(out: &str) -> Vec<WorktreeEntry> {
 		for line in block.lines() {
 			let (key, value) = line.split_once(' ').unwrap_or((line, ""));
 			match key {
-				"worktree" => entry.worktree.path = PathBuf::from(unquote(value)),
+				"worktree" => entry.worktree.path = repo.host_path(&unquote(value)),
 				"HEAD" if is_oid(value) && value.bytes().any(|b| b != b'0') => {
 					entry.worktree.head = Some(value.to_owned());
 				},

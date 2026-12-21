@@ -665,7 +665,7 @@ fn lfs_store(repo: &Repo) -> Option<PathBuf> {
 	let common = repo
 		.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
 		.ok()?;
-	let common = PathBuf::from(common.trim());
+	let common = repo.host_path(common.trim());
 	let storage = repo
 		.git(&["config", "--get", "lfs.storage"])
 		.ok()

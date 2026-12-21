@@ -310,9 +310,11 @@ fn read_blob(
 	cancel: &AtomicBool,
 ) -> std::io::Result<Read> {
 	let started = Instant::now();
-	let mut child = repo
+	let mut command = repo
 		.command(&["cat-file", "blob", spec])
-		.map_err(std::io::Error::other)?
+		.map_err(std::io::Error::other)?;
+	stencil_vcs::git::wsl::share_env(&mut command);
+	let mut child = command
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())
 		.stderr(Stdio::null())

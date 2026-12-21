@@ -127,6 +127,7 @@ pub fn patch_under(repo: &Repo, scope: &Scope, path: &str) -> Result<Vec<u8>, Gi
 fn no_index(mut command: Command, program: &str, args: &[&str]) -> Result<Vec<u8>, GitError> {
 	let _span = tracing::debug_span!("git", cmd = "diff --no-index").entered();
 	let started = std::time::Instant::now();
+	stencil_vcs::git::wsl::share_env(&mut command);
 	let output = command.output().map_err(|source| {
 		tracing::warn!(program, error = %source, "cannot start git");
 		GitError::Spawn { program: program.to_owned(), source }

@@ -20,6 +20,7 @@ pub mod program;
 mod read;
 mod rules;
 mod status;
+pub mod wsl;
 
 use std::{
 	path::{Path, PathBuf},

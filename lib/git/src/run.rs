@@ -35,7 +35,7 @@ impl Repo {
 				detail: Some(tr!("error.no-worktree").into_owned()),
 			});
 		}
-		Ok(Self { root: PathBuf::from(top), ..probe })
+		Ok(Self { root: probe.host_path(top), ..probe })
 	}
 
 	/// Runs `git <args>` and returns stdout, lossily decoded.
@@ -53,9 +53,14 @@ impl Repo {
 	/// `git <args>` in this worktree with the call settings applied
 	/// ([`GitError::NoGit`] as [`base_command`]).
 	pub fn command(&self, args: &[&str]) -> Result<Command, GitError> {
-		let mut command = base_command(&self.config)?;
-		command.arg("-C").arg(&self.root).args(args);
-		Ok(command)
+		command_in(&self.config, &self.root, args)
+	}
+
+	/// A path git printed (`--show-toplevel`, `worktree list`), as this
+	/// process names it: one in a WSL checkout back on its share
+	/// ([`stencil_vcs::git::wsl::host_path`]).
+	pub fn host_path(&self, printed: &str) -> PathBuf {
+		stencil_vcs::git::wsl::host_path(&self.root, printed)
 	}
 
 	/// Whether a Jujutsu workspace shares this worktree's root.
@@ -79,7 +84,21 @@ impl Repo {
 	/// The repository's `.git` directory for this worktree
 	/// (`git rev-parse --absolute-git-dir`).
 	pub fn git_dir(&self) -> Result<PathBuf, GitError> {
-		Ok(PathBuf::from(self.git(&["rev-parse", "--absolute-git-dir"])?.trim()))
+		Ok(self.host_path(self.git(&["rev-parse", "--absolute-git-dir"])?.trim()))
+	}
+}
+
+/// Both the main checkout and linked worktrees may be on WSL shares.
+pub fn command_in(config: &GitConfig, dir: &Path, args: &[&str]) -> Result<Command, GitError> {
+	if let Some(at) = stencil_vcs::git::wsl::locate(dir) {
+		let mut command = at.command();
+		configure(&mut command, config);
+		at.args(&mut command, args);
+		Ok(command)
+	} else {
+		let mut command = base_command(config)?;
+		command.arg("-C").arg(dir).args(args);
+		Ok(command)
 	}
 }
 
@@ -100,10 +119,19 @@ pub fn base_command(config: &GitConfig) -> Result<Command, GitError> {
 		Command::new(&config.program)
 	};
 	stencil_vcs::git::program::with_login_path(&mut command);
+	if !config.ssh.use_agent && !config.ssh.private_key.trim().is_empty() {
+		let key = config.ssh.private_key.trim().replace('\'', "'\\''");
+		command.env("GIT_SSH_COMMAND", format!("ssh -i '{key}' -o IdentitiesOnly=yes"));
+	}
+	configure(&mut command, config);
+	Ok(command)
+}
+
+fn configure(command: &mut Command, config: &GitConfig) {
 	for inherited in stencil_vcs::git::AMBIENT_OVERRIDES {
 		command.env_remove(inherited);
 	}
-	stencil_os::console::windowless(&mut command)
+	stencil_os::console::windowless(command)
 		.env("LC_ALL", "C")
 		.env("GIT_TERMINAL_PROMPT", "0")
 		.env("GIT_OPTIONAL_LOCKS", "0")
@@ -123,17 +151,12 @@ pub fn base_command(config: &GitConfig) -> Result<Command, GitError> {
 			.env("GIT_COMMITTER_NAME", &identity.name)
 			.env("GIT_COMMITTER_EMAIL", &identity.email);
 	}
-	if !config.ssh.use_agent && !config.ssh.private_key.trim().is_empty() {
-		let key = config.ssh.private_key.trim().replace('\'', "'\\''");
-		command.env("GIT_SSH_COMMAND", format!("ssh -i '{key}' -o IdentitiesOnly=yes"));
-	}
 	if !config.gpg_program.trim().is_empty() && config.gpg_program != "gpg" {
 		command.args(["-c", &format!("gpg.program={}", config.gpg_program.trim())]);
 	}
 	if !config.gpg_key.trim().is_empty() {
 		command.args(["-c", &format!("user.signingkey={}", config.gpg_key.trim())]);
 	}
-	Ok(command)
 }
 
 /// Runs `command` (whose arguments are `args`, for errors) to completion,
@@ -150,6 +173,7 @@ pub fn run(
 	if input.is_some() {
 		command.stdin(Stdio::piped());
 	}
+	stencil_vcs::git::wsl::share_env(&mut command);
 	let mut child = command.spawn().map_err(|source| {
 		tracing::warn!(program, cmd = subcommand(args), error = %source, "cannot start git");
 		GitError::Spawn { program: program.to_owned(), source }
