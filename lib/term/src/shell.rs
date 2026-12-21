@@ -134,10 +134,11 @@ const WSL_DIR: &str = "TERN_WSL_INTEGRATION";
 const WSL_FLAG: &str = "wsl";
 
 /// The variables WSL hands a shell from Windows (`WSLENV`): `u` only into
-/// WSL, `p` a path, translated. Absent ones are skipped.
+/// WSL, `p` a path, translated. `TERN_ACP` carries only the host's switch.
 const WSL_SHARED: &[&str] = &[
 	"KITTY_SHELL_INTEGRATION/u",
 	"TERN_WSL_INTEGRATION/up",
+	"TERN_ACP/u",
 	"TERN_PROMPT_COLUMNS/u",
 	"TERN_PROMPT_ENV/u",
 	"TERN_PROMPT_FILE/up",
@@ -155,12 +156,19 @@ const WSL_SHARED: &[&str] = &[
 /// it: a login shell (`-l` where the shell takes it), without the
 /// integration's variables.
 ///
+/// Agent chats need the distribution's own Tern (`~/.local/bin/tern`):
+/// a Windows process would use the wrong agent, credentials and directory.
+///
 /// It runs with no field splitting and no globbing (`IFS=`, `set -f`), so it
 /// needs no quotes: it holds no `"`, `\` or line break, which wsl.exe's
 /// command line could change.
 const WSL_START: &str = concat!(
 	"IFS=; set -f; ",
 	"d=${TERN_WSL_INTEGRATION-}; unset TERN_WSL_INTEGRATION; ",
+	"case ${TERN_ACP-} in ",
+	"1) t=$HOME/.local/bin/tern; ",
+	"if [ -f $t ] && [ -x $t ]; then export TERN_ACP=$t; else unset TERN_ACP; fi ;; ",
+	"*) unset TERN_ACP ;; esac; ",
 	"s=$(getent passwd $(id -un) 2>/dev/null); s=${s##*:}; ",
 	"case $s in /*) ;; *) s=${SHELL:-/bin/sh} ;; esac; ",
 	"[ -x $s ] || s=/bin/sh; ",
@@ -181,7 +189,7 @@ const WSL_START: &str = concat!(
 	"export KITTY_FISH_XDG_DATA_DIR=$d XDG_DATA_DIRS=$d${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}; ",
 	"exec $s -l; fi ;; ",
 	"esac; ",
-	"unset KITTY_SHELL_INTEGRATION TERN_PROMPT_COLUMNS TERN_PROMPT_ENV TERN_PROMPT_FILE; ",
+	"unset KITTY_SHELL_INTEGRATION TERN_ACP TERN_PROMPT_COLUMNS TERN_PROMPT_ENV TERN_PROMPT_FILE; ",
 	"case $n in sh|bash|zsh|dash|ksh|mksh|ash|yash|fish|nu|xonsh|csh|tcsh) exec $s -l ;; esac; ",
 	"exec $s",
 );
@@ -718,6 +726,9 @@ fn inject_wsl(args: &mut Vec<String>, env: &mut Env, dir: &Path) -> bool {
 	let dir = dir.to_string_lossy();
 	let dir = stencil_os::path::legacy_windows(&dir).unwrap_or_else(|| dir.into_owned());
 	env.set(WSL_DIR, dir.as_str());
+	if env.text("TERN_ACP").is_some_and(|exe| !exe.is_empty()) {
+		env.set("TERN_ACP", "1");
+	}
 	let shared = WSL_SHARED.join(":");
 	let listed = match env.text("WSLENV").filter(|listed| !listed.is_empty()) {
 		Some(listed) => format!("{listed}:{shared}"),
@@ -1162,7 +1173,7 @@ mod tests {
 			shared,
 			concat!(
 				"KITTY_SHELL_INTEGRATION/u:TERN_WSL_INTEGRATION/up:",
-				"TERN_PROMPT_COLUMNS/u:TERN_PROMPT_ENV/u:TERN_PROMPT_FILE/up",
+				"TERN_ACP/u:TERN_PROMPT_COLUMNS/u:TERN_PROMPT_ENV/u:TERN_PROMPT_FILE/up",
 			),
 			"the flags and prompt variables go into WSL, the paths translated",
 		);
@@ -1219,6 +1230,33 @@ mod tests {
 
 	#[cfg(unix)]
 	#[test]
+	fn wsl_agent_chats_need_both_the_host_switch_and_a_linux_tern() {
+		let shell = "/bin/bash";
+		if !bash_is_new_enough(shell) {
+			return;
+		}
+		let integration = scratch("wsl-acp");
+		install(&integration).expect("install");
+		let home = home("wsl acp home", ".bash_profile");
+		let (stub, _) = acp_stub(&home);
+		let input = "export PATH=\"$HOME/bin:$PATH\"\nclaude 'two words'\nexit\n";
+		let run = |acp| run_in_wsl(shell, &home, &home, &integration, input, acp);
+		let windows = r"C:\Program Files\Tern\tern.exe";
+		assert!(run(windows).contains("REAL_CLAUDE:two words"));
+		let bin = home.join(".local/bin");
+		fs::create_dir_all(&bin).expect("create bin");
+		std::os::unix::fs::symlink(stub, bin.join("tern")).expect("link Linux tern");
+		assert!(run("").contains("REAL_CLAUDE:two words"));
+		assert!(acp_calls(&home).is_empty());
+		let output = run(windows);
+		assert!(!output.contains("REAL_CLAUDE:"), "{output:?}");
+		assert_eq!(acp_calls(&home), ["BASE=;KEY=;FOO=|acp|--typed=claude|two words"]);
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+	}
+
+	#[cfg(unix)]
+	#[test]
 	fn a_shell_in_wsl_reports_its_directory_as_windows_names_it() {
 		let bash = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash", "/usr/bin/bash"]
 			.into_iter()
@@ -1245,7 +1283,7 @@ mod tests {
 			let cwd = scratch(&format!("wsl-{name}-cwd"));
 			fs::create_dir_all(&cwd).expect("create cwd");
 			let input = format!("{probe}\n{left}\nexit\n");
-			let output = run_in_wsl(shell, &home, &cwd, &integration, &input);
+			let output = run_in_wsl(shell, &home, &cwd, &integration, &input, "");
 			assert!(output.contains("MARKER_FROM_RC"), "{shell} did not read {rc}:\n{output:?}");
 			assert!(output.contains("\x1b]133;A\x07"), "{shell} did not mark:\n{output:?}");
 			let share = format!("\x1b]7;file:////wsl.localhost/Tern-Test{}\x07", url_path(&cwd));
@@ -1258,7 +1296,7 @@ mod tests {
 			// With its integration out of reach (no drive mounted) it starts
 			// as wsl.exe starts it, a login shell, without the integration.
 			let missing = scratch(&format!("wsl-{name}-missing"));
-			let output = run_in_wsl(shell, &home, &cwd, &missing, &format!("{left}\nexit\n"));
+			let output = run_in_wsl(shell, &home, &cwd, &missing, &format!("{left}\nexit\n"), "");
 			assert!(output.contains("MARKER_FROM_RC"), "{shell} did not read {rc}:\n{output:?}");
 			assert!(!output.contains("\x1b]133;A"), "{shell} was integrated:\n{output:?}");
 			assert!(output.contains("[gonegone]"), "{shell} kept the variables:\n{output:?}");
@@ -1289,7 +1327,7 @@ mod tests {
 			 echo gone)]\n",
 			"exit\n",
 		);
-		let output = run_in_wsl(&fish, &home, &cwd, &integration, input);
+		let output = run_in_wsl(&fish, &home, &cwd, &integration, input, "");
 		assert!(output.contains("MARKER_FROM_RC"), "fish did not read its config:\n{output:?}");
 		let share = format!("\x1b]7;file:////wsl.localhost/Tern-Test{}\x07", url_path(&cwd));
 		assert!(output.contains(&share), "fish did not report {share:?}:\n{output:?}");
@@ -1305,7 +1343,7 @@ mod tests {
 
 		// With its integration out of reach it starts plain, as a login shell.
 		let missing = scratch("wsl-fish-missing");
-		let output = run_in_wsl(&fish, &home, &cwd, &missing, "exit\n");
+		let output = run_in_wsl(&fish, &home, &cwd, &missing, "exit\n", "");
 		assert!(output.contains("MARKER_FROM_RC"), "fish did not read its config:\n{output:?}");
 		// fish 4 marks its prompts itself; only the integration names the share.
 		assert!(!output.contains("wsl.localhost"), "fish was integrated:\n{output:?}");
@@ -1324,7 +1362,7 @@ mod tests {
 		let cwd = scratch("wsl-sh-cwd");
 		fs::create_dir_all(&cwd).expect("create cwd");
 		let left = "echo \"[${TERN_WSL_INTEGRATION-gone}${KITTY_SHELL_INTEGRATION-gone}]\"";
-		let output = run_in_wsl("/bin/sh", &home, &cwd, &integration, &format!("{left}\nexit\n"));
+		let output = run_in_wsl("/bin/sh", &home, &cwd, &integration, &format!("{left}\nexit\n"), "");
 		assert!(output.contains("[gonegone]"), "sh kept the variables:\n{output:?}");
 		assert!(!output.contains("\x1b]133;A"), "sh was integrated:\n{output:?}");
 		assert!(!output.contains("\x1b]7;"), "sh reported a directory:\n{output:?}");
@@ -3105,7 +3143,14 @@ exit
 	/// `PATH`, names `shell` as the user's login shell. Types `input` and
 	/// returns everything written.
 	#[cfg(unix)]
-	fn run_in_wsl(shell: &str, home: &Path, cwd: &Path, integration: &Path, input: &str) -> String {
+	fn run_in_wsl(
+		shell: &str,
+		home: &Path,
+		cwd: &Path,
+		integration: &Path,
+		input: &str,
+		acp: &str,
+	) -> String {
 		use std::os::unix::fs::PermissionsExt as _;
 
 		use crate::pty::spawn;
@@ -3121,6 +3166,7 @@ exit
 		let mut args = Vec::new();
 		let mut env = base_env(home);
 		env.set(FLAGS, "enabled");
+		env.set("TERN_ACP", acp);
 		assert!(inject("wsl.exe", &mut args, &mut env, integration), "wsl.exe is integrated");
 		assert_eq!(args[..2], ["--exec", "/bin/sh"]);
 		let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
@@ -3130,7 +3176,7 @@ exit
 			("TERM".into(), "xterm-256color".into()),
 			("WSL_DISTRO_NAME".into(), "Tern-Test".into()),
 		];
-		for key in [FLAGS, WSL_DIR] {
+		for key in [FLAGS, WSL_DIR, "TERN_ACP"] {
 			if let Some(value) = env.text(key) {
 				linux.push((key.into(), value.into()));
 			}

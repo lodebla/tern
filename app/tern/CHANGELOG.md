@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Typing `claude` or another supported agent in a WSL shell opens a native chat when Tern is installed in that distribution and ACP chats are enabled
+
 ## 1.0.1
 
 ### Breaking Changes
